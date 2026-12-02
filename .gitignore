@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.env*
+*.local
+.DS_Store
+
+# 本地视觉验收记录
+design-qa.md
