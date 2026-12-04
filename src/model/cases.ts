@@ -1,4 +1,4 @@
-import type { Inputs, PoolId, PlanId } from './schema.ts';
+import type { Inputs, PoolId, PlanId, ResponseCurve } from './schema.ts';
 
 export const POOLS: Record<PoolId, string> = {
   intent_search: '意图搜索',
@@ -12,7 +12,13 @@ export const PLANS: Record<PlanId, string> = {
   intent: '高意图优先',
 };
 
+export const RESPONSE_CURVES: Record<ResponseCurve, string> = {
+  concave: '凹形递减（v1.2）',
+  piecewise: '分段线性（v1.1）',
+};
+
 export const REFERENCE_BUDGET = 300_000;
+export const DEFAULT_CPC_INFLATION = 15;
 
 export const METRIC_GOALS = {
   max_gmv: '基准归因 GMV 最大',
@@ -33,6 +39,8 @@ export function makeCase(id: Inputs['scenarioId']): Inputs {
     days: portfolio ? 30 : 14,
     currency: 'CNY',
     goal: 'max_gmv',
+    responseCurve: portfolio ? 'concave' : 'piecewise',
+    cpcInflation: portfolio ? DEFAULT_CPC_INFLATION : 0,
     roasFloor: 4,
     utilizationFloor: portfolio ? 70 : 75,
     pressure: { cpcUp: 25, cvrDown: 20, capacityDown: 20 },

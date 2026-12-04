@@ -1,11 +1,11 @@
-import { compare, MODEL_VERSION, SCHEMA_VERSION } from './simulate.ts';
-import { PLANS } from './cases.ts';
+import { compare, MODEL_VERSION, resolveCurve, SCHEMA_VERSION } from './simulate.ts';
+import { PLANS, RESPONSE_CURVES } from './cases.ts';
 import type { Decision, Inputs } from './schema.ts';
 
 const LIMITATIONS = [
   '输入使用合成数据，结果为模型期望值。',
   '归因成交与增量贡献属于不同口径。',
-  '流量池假设互斥，未模拟重叠、竞价反馈或跨期饱和。',
+  '凹形递减模式含单池竞价爬坡与连续转化衰减，仍未模拟跨池重叠或跨期滞后。',
 ];
 
 export function makeSnapshot(input: Inputs, decision: Decision) {
@@ -39,9 +39,10 @@ function escapeCell(value: string | number | null) {
 }
 
 export function makeCsv(input: Inputs, decision: Decision) {
+  const { curve, cpcInflation } = resolveCurve(input);
   const rows: (string | number | null)[][] = [
     ['合成模拟数据', '归因成交与增量贡献分开使用', '单位', input.currency],
-    ['版本', MODEL_VERSION, '案例', input.scenarioId, '模拟天数', input.days],
+    ['版本', MODEL_VERSION, '案例', input.scenarioId, '模拟天数', input.days, '响应曲线', RESPONSE_CURVES[curve], '竞价爬坡系数%', cpcInflation],
     ['压力 CPC 增加%', input.pressure.cpcUp, '压力 CVR 下降%', input.pressure.cvrDown,
       '压力容量下降%', input.pressure.capacityDown, '压力 ROAS 下限', input.roasFloor,
       '最低利用率%', input.utilizationFloor, '目标', input.goal],

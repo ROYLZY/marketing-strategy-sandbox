@@ -1,30 +1,69 @@
 import { POOLS } from './cases.ts';
-import type { Inputs, Plan, Pool } from './schema.ts';
+import type { Inputs, Plan, Pool, ResponseCurve } from './schema.ts';
 
-export const MODEL_VERSION = '1.1.0' as const;
-export const SCHEMA_VERSION = '1.1.0' as const;
+export const MODEL_VERSION = '1.2.0' as const;
+export const SCHEMA_VERSION = '1.2.0' as const;
 const tolerance = 1e-6;
 
 function divide(numerator: number, denominator: number) {
   return denominator > 0 ? numerator / denominator : null;
 }
 
-function simulatePool(pool: Pool, planned: number, pressure: Inputs['pressure']) {
-  const cpc = pool.cpc * (1 + pressure.cpcUp / 100);
+export function resolveCurve(input: Pick<Inputs, 'responseCurve' | 'cpcInflation'>): {
+  curve: ResponseCurve;
+  cpcInflation: number;
+} {
+  const curve: ResponseCurve = input.responseCurve ?? 'piecewise';
+  const cpcInflation = curve === 'concave' ? (input.cpcInflation ?? 0) : 0;
+  return { curve, cpcInflation };
+}
+
+function simulatePool(
+  pool: Pool,
+  planned: number,
+  pressure: Inputs['pressure'],
+  curve: ResponseCurve,
+  cpcInflation: number,
+) {
+  const baseCpc = pool.cpc * (1 + pressure.cpcUp / 100);
   const capacityScale = 1 - pressure.capacityDown / 100;
   const capacity = pool.capacity * capacityScale;
   const firstCapacity = pool.firstCapacity * capacityScale;
-  const clicks = Math.min(planned / cpc, capacity);
-  const spend = Math.min(planned, clicks * cpc);
-  const firstClicks = Math.min(clicks, firstCapacity);
-  const nextClicks = Math.max(0, clicks - firstCapacity);
   const cvrScale = (1 - pressure.cvrDown / 100) / 100;
-  const orders = (firstClicks * pool.firstCvr + nextClicks * pool.nextCvr) * cvrScale;
+
+  let cpc = baseCpc;
+  let clicks: number;
+  let spend: number;
+  let firstClicks: number;
+  let nextClicks: number;
+  let orders: number;
+
+  if (curve === 'concave') {
+    const refBudget = baseCpc * capacity;
+    const utilizationRatio = refBudget > 0 ? Math.min(planned / refBudget, 1) : 0;
+    cpc = baseCpc * (1 + (cpcInflation / 100) * utilizationRatio);
+    clicks = capacity > 0 ? Math.min(planned / cpc, capacity) : 0;
+    spend = Math.min(planned, clicks * cpc);
+    firstClicks = Math.min(clicks, firstCapacity);
+    nextClicks = Math.max(0, clicks - firstCapacity);
+    const scale = 2 * firstCapacity;
+    const smoothOrders = scale > 0
+      ? pool.nextCvr * clicks + (pool.firstCvr - pool.nextCvr) * scale * (1 - Math.exp(-clicks / scale))
+      : pool.nextCvr * clicks;
+    orders = smoothOrders * cvrScale;
+  } else {
+    clicks = Math.min(planned / cpc, capacity);
+    spend = Math.min(planned, clicks * cpc);
+    firstClicks = Math.min(clicks, firstCapacity);
+    nextClicks = Math.max(0, clicks - firstCapacity);
+    orders = (firstClicks * pool.firstCvr + nextClicks * pool.nextCvr) * cvrScale;
+  }
+
   const gmv = orders * pool.aov;
   const boundsOk = planned + tolerance >= pool.min && planned <= pool.max + tolerance;
   return {
     id: pool.id, planned, cpc, capacity, firstCapacity, clicks, firstClicks, nextClicks,
-    spend, unused: planned - spend, orders, gmv, roas: divide(gmv, spend), boundsOk,
+    spend, unused: Math.max(0, planned - spend), orders, gmv, roas: divide(gmv, spend), boundsOk,
     capped: planned > 0 && clicks + tolerance >= capacity,
   };
 }
@@ -48,6 +87,7 @@ function summarize(pools: PoolResult[], budget: number) {
 
 export function simulate(input: Inputs, plan: Plan, scenario: 'base' | 'stress') {
   const pressure = scenario === 'stress' ? input.pressure : { cpcUp: 0, cvrDown: 0, capacityDown: 0 };
+  const { curve, cpcInflation } = resolveCurve(input);
   const lines = (input.lines ?? []).map(line => {
     const budget = input.budget * line.budgetShare / 100;
     const pools = input.pools.map((pool, index) => simulatePool({
@@ -59,13 +99,13 @@ export function simulate(input: Inputs, plan: Plan, scenario: 'base' | 'stress')
       firstCapacity: pool.firstCapacity * line.capacityShare / 100,
       aov: pool.aov * line.aovFactor / 100,
       min: 0,
-    }, budget * plan.weights[index] / 100, pressure));
+    }, budget * plan.weights[index] / 100, pressure, curve, cpcInflation));
     return { id: line.id, name: line.name, budget, ...summarize(pools, budget) };
   });
 
   const pools = input.pools.map((pool, index) => {
     const planned = input.budget * plan.weights[index] / 100;
-    if (!lines.length) return simulatePool(pool, planned, pressure);
+    if (!lines.length) return simulatePool(pool, planned, pressure, curve, cpcInflation);
     const details = lines.map(line => line.pools[index]);
     const sum = (key: 'capacity' | 'firstCapacity' | 'clicks' | 'firstClicks' | 'nextClicks' | 'spend' | 'orders' | 'gmv') =>
       details.reduce((total, detail) => total + detail[key], 0);
@@ -81,6 +121,16 @@ export function simulate(input: Inputs, plan: Plan, scenario: 'base' | 'stress')
   });
 
   return { ...summarize(pools, input.budget), lines };
+}
+
+export function marginalRoas(input: Inputs, plan: Plan, scenario: 'base' | 'stress') {
+  const delta = Math.max(100, Math.round(input.budget * 0.02));
+  const current = simulate(input, plan, scenario);
+  const next = simulate({ ...input, budget: input.budget + delta }, plan, scenario);
+  const addedSpend = next.spend - current.spend;
+  const addedGmv = next.gmv - current.gmv;
+  if (addedSpend <= tolerance) return null;
+  return addedGmv / addedSpend;
 }
 
 export function compare(input: Inputs) {
@@ -125,7 +175,12 @@ export function sweep(input: Inputs, poolIndex: number, dimension: SensitivityKe
         pool.capacity *= factor;
         break;
     }
-    const comparison = compare(copy);
-    return { percent, best: comparison.best?.id ?? null, baseGmv: comparison.best?.base.gmv ?? null };
+    const result = compare(copy);
+    return {
+      percent: Math.round(percent),
+      best: result.best?.id ?? null,
+      baseGmv: result.best?.base.gmv ?? null,
+      stressCpa: result.best?.stress.cpa ?? null,
+    };
   });
 }

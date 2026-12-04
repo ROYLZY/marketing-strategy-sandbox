@@ -242,3 +242,5 @@ input, select, textarea { caret-color: #89dde0; }
   .impact-footer { gap: 5px; }
   .impact-footer strong { font-size: 14px; }
 }
+.curve-meta { display: inline-flex; align-items: center; gap: 14px; flex-wrap: wrap; color: #a8b7cc; font-size: 12px; }
+.curve-meta strong { color: #dff2f4; font-weight: 700; margin-inline-start: 3px; }

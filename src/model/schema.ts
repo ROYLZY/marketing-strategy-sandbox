@@ -5,6 +5,7 @@ const positive = nonnegative.gt(0);
 const pct = z.number().min(0).max(100);
 const poolIds = ['intent_search', 'discovery', 'retargeting'] as const;
 const planIds = ['coverage', 'balanced', 'intent'] as const;
+const responseCurves = ['piecewise', 'concave'] as const;
 const pool = z.object({
   id: z.enum(poolIds), cpc: positive, firstCvr: pct, nextCvr: pct,
   firstCapacity: nonnegative, capacity: nonnegative, aov: positive,
@@ -49,6 +50,8 @@ export const inputSchema = z.object({
   days: z.number().int().min(1).max(365),
   currency: z.enum(['CNY', 'USD']),
   goal: z.enum(['max_gmv', 'min_stress_cpa']),
+  responseCurve: z.enum(responseCurves).optional(),
+  cpcInflation: pct.optional(),
   roasFloor: nonnegative, utilizationFloor: pct,
   pressure: z.object({ cpcUp: pct, cvrDown: pct, capacityDown: pct }),
   pools: z.tuple([pool, pool, pool]).refine(p => p.every((v, i) => v.id === poolIds[i]), '流量池顺序或标识无效'),
@@ -58,8 +61,8 @@ export const inputSchema = z.object({
 });
 
 export const snapshotSchema = z.object({
-  schemaVersion: z.enum(['1.0.0', '1.1.0']),
-  modelVersion: z.enum(['1.0.0', '1.1.0']),
+  schemaVersion: z.enum(['1.0.0', '1.1.0', '1.2.0']),
+  modelVersion: z.enum(['1.0.0', '1.1.0', '1.2.0']),
   dataKind: z.literal('synthetic'),
   assumptions: inputSchema,
   decision: z.object({
@@ -75,6 +78,6 @@ export type Pool = Inputs['pools'][number];
 export type PoolId = Pool['id'];
 export type Plan = Inputs['plans'][number];
 export type PlanId = Plan['id'];
+export type ResponseCurve = typeof responseCurves[number];
 export type Decision = z.infer<typeof snapshotSchema>['decision'];
-
 export type ProductLine = NonNullable<Inputs['lines']>[number];

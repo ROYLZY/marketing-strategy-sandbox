@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { makeCase } from '../src/model/cases.ts';
 import { makeCsv, makeSnapshot } from '../src/model/export.ts';
 import { inputSchema, snapshotSchema } from '../src/model/schema.ts';
-import { compare, sweep } from '../src/model/simulate.ts';
+import { compare, marginalRoas, simulate, sweep } from '../src/model/simulate.ts';
 
 const nearly = (actual: number, expected: number) => assert.ok(Math.abs(actual - expected) < 1e-8, String(actual));
 
@@ -105,14 +105,44 @@ test('product-line budget and capacity are independent, and portfolio totals equ
 });
 
 test('portfolio exports line baselines and accepts compatible historical snapshots', () => {
-  const decision = { planId: 'coverage', reasoning: '', metric: '', review: '' } as const;
+  const decision = { planId: 'balanced', reasoning: '', metric: '', review: '' } as const;
   const input = makeCase('portfolio');
   const snapshot = makeSnapshot(input, decision);
-  assert.equal(snapshot.modelVersion, '1.1.0');
+  assert.equal(snapshot.modelVersion, '1.2.0');
   assert.equal(snapshot.budgetBaseline?.productLines?.length, 3);
   assert.equal(snapshot.budgetBaseline?.productLines?.[0].planned, 135_000);
   assert.deepEqual(compare(snapshotSchema.parse(JSON.parse(JSON.stringify(snapshot))).assumptions), snapshot.results);
+  const legacyV11 = {
+    ...makeSnapshot({ ...input, responseCurve: undefined, cpcInflation: undefined }, decision),
+    modelVersion: '1.1.0', schemaVersion: '1.1.0',
+  };
+  assert.equal(snapshotSchema.safeParse(legacyV11).success, true);
   const legacy = { ...makeSnapshot(makeCase('portable-monitor'), decision), modelVersion: '1.0.0', schemaVersion: '1.0.0' };
   assert.equal(snapshotSchema.safeParse(legacy).success, true);
   assert.equal(snapshotSchema.safeParse({ ...snapshot, modelVersion: '1.0.0', schemaVersion: '1.0.0' }).success, false);
+});
+
+test('concave diminishing returns produce strictly decreasing marginal GMV and lower marginal ROAS than average ROAS', () => {
+  const input = makeCase('portfolio');
+  assert.equal(input.responseCurve, 'concave');
+  assert.equal(input.cpcInflation, 15);
+  const plan = input.plans[1]; // balanced
+  const gmvAt = (budget: number) => simulate({ ...input, budget }, plan, 'base').gmv;
+  const delta1 = gmvAt(100_000) - gmvAt(50_000);
+  const delta2 = gmvAt(200_000) - gmvAt(150_000);
+  const delta3 = gmvAt(300_000) - gmvAt(250_000);
+  assert.ok(delta1 > delta2 && delta2 > delta3, `Expected strict concavity: ${delta1} > ${delta2} > ${delta3}`);
+
+  const atRef = compare(input);
+  assert.equal(atRef.best?.id, 'balanced');
+  const mRoas = marginalRoas(input, plan, 'base');
+  assert.ok(mRoas !== null && atRef.best!.base.roas !== null && mRoas < atRef.best!.base.roas);
+
+  // Expanding to 125% shifts concave recommendation from balanced to coverage
+  const expanded = compare({ ...input, budget: 375_000 });
+  assert.equal(expanded.best?.id, 'coverage');
+
+  // Switching the same 300k budget back to piecewise v1.1 reproduces coverage
+  const piecewise = compare({ ...input, responseCurve: 'piecewise', cpcInflation: 0 });
+  assert.equal(piecewise.best?.id, 'coverage');
 });

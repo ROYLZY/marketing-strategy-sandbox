@@ -2,13 +2,13 @@ import type { CSSProperties } from 'react';
 import { Field, Numeric } from './Controls';
 import type { Edit, Fields } from './Controls';
 import { count, money, percent, ratio } from './format';
-import { PLANS, REFERENCE_BUDGET } from './model/cases';
-import type { Inputs, PlanId } from './model/schema';
-import { simulate } from './model/simulate';
+import { DEFAULT_CPC_INFLATION, PLANS, REFERENCE_BUDGET, RESPONSE_CURVES } from './model/cases';
+import type { Inputs, PlanId, ResponseCurve } from './model/schema';
+import { marginalRoas, resolveCurve, simulate } from './model/simulate';
 import type { Comparison } from './model/simulate';
 
 const BUDGET_LIMIT = 1e9;
-const POINTS = 20;
+const POINTS = 32;
 const PRESETS = [75, 100, 125];
 
 function compactCurrency(value: number, currency: Inputs['currency']) {
@@ -48,12 +48,14 @@ export function BudgetCurve({ input, selected, result, limit, noRecommendation }
     (i === 0 ? 'M' : 'L') + x(point.budget).toFixed(2) + ',' + y(point[key]).toFixed(2)
   )).join(' ');
   const plotX = x(budget);
+  const { curve: curveMode, cpcInflation } = resolveCurve(input);
+  const baseMarginal = marginalRoas(input, plan, 'base');
   const status = noRecommendation ? '无达标候选，展示该方案供对照'
     : result.failures.length ? result.failures.join('，') : '通过压力护栏';
 
   return <section className="portfolio-panel curve-section" aria-labelledby="curve-title">
     <div className="module-head">
-      <div><h2 id="curve-title">预算响应曲线</h2><p>归因成交额 · {input.days} 天模拟周期</p></div>
+      <div><h2 id="curve-title">预算响应曲线</h2><p>{RESPONSE_CURVES[curveMode]}{curveMode === 'concave' ? ` · 竞价爬坡 ${cpcInflation}%` : ''} · {input.days} 天周期</p></div>
       <div className="series-key" aria-label="图例"><span>基准</span><span>压力</span></div>
     </div>
     <figure className="response-chart" aria-label={'当前预算 ' + money(budget, input.currency) + '，基准归因成交 '
@@ -81,7 +83,10 @@ export function BudgetCurve({ input, selected, result, limit, noRecommendation }
     </figure>
     <div className="curve-insight">
       <div><strong>{PLANS[selected]}</strong><span className={result.failures.length ? 'status-fail' : 'status-pass'}>{status}</span></div>
-      <a href="#drivers">查看流量承接</a>
+      <div className="curve-meta">
+        <span>边际 ROAS <strong>{ratio(baseMarginal)}</strong></span>
+        <a href="#drivers">查看流量承接</a>
+      </div>
     </div>
   </section>;
 }
@@ -131,6 +136,19 @@ export function Portfolio({ draft, input, edit, fields, result, selected, strate
               {Object.entries(PLANS).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
             </select>
           </Field>
+          <Field label="响应曲线">
+            <select value={resolveCurve(draft).curve} onChange={event => {
+              const nextCurve = event.target.value as ResponseCurve;
+              edit(next => {
+                next.responseCurve = nextCurve;
+                if (nextCurve === 'concave' && !next.cpcInflation) next.cpcInflation = DEFAULT_CPC_INFLATION;
+              });
+            }}>
+              {Object.entries(RESPONSE_CURVES).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+            </select>
+          </Field>
+          {resolveCurve(draft).curve === 'concave' && <Numeric label="竞价爬坡系数" value={draft.cpcInflation ?? DEFAULT_CPC_INFLATION} suffix="%"
+            error={fields.cpcInflation} update={value => edit(next => { next.cpcInflation = value; })} />}
           <a className="assumptions-link" href="#compare">编辑方案与约束</a>
         </section>
 
